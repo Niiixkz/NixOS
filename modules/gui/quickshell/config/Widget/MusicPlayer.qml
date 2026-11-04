@@ -20,8 +20,13 @@ Scope {
     readonly property string confirmWord: "Yes"     // 刪除確認字串,大小寫必須完全一致
     readonly property int defaultVolume: 44         // 播放 / 恢復播放時套用的音量
 
-    // 固定顯示列數,不捲動;游標固定在正中間 (index = centerIndex)
-    readonly property int windowSize: 39
+    // 每一列歌曲的高度(playlist 列數由容器高度 / rowHeight 自動算出)
+    readonly property int rowHeight: 22
+
+    // 顯示列數,不捲動;游標固定在正中間 (index = centerIndex)
+    // windowSize 由 playlist 容器高度自動決定(見 playlistColumn.fitRows),
+    // 一律取奇數,讓游標能在正中間
+    property int windowSize: 1
     readonly property int centerIndex: Math.floor(windowSize / 2)
 
     // listallinfo 回傳的 tag 名稱 -> 本地歌曲欄位名稱
@@ -54,7 +59,7 @@ Scope {
     // 操作模式: "normal" | "search" | "confirm"
     property string mode: "normal"
 
-    property var windowList: []         // 畫面上顯示的歌曲,長度固定 windowSize,空位為 null
+    property var windowList: []         // 畫面上顯示的歌曲,長度為 windowSize(依 playlist 高度自動決定),空位為 null
 
     // 播放進度(由 statusSocket 輪詢更新)
     property real elapsedTime: 0
@@ -762,16 +767,20 @@ Scope {
     function computeWindow() {
         const filtered = getFilteredList()
         const total = filtered.length
-        const slots = new Array(windowSize).fill(null)
+        const size = windowSize
+        // 不直接讀 centerIndex:windowSize 剛改變時,onWindowSizeChanged 可能比
+        // centerIndex 的 binding 更早執行,會讀到舊值,所以這裡自己從 size 算
+        const center = Math.floor(size / 2)
+        const slots = new Array(size).fill(null)
 
         if (total > 0) {
             const anchor = Math.max(0, filtered.findIndex(s => s.id === selectedSongId))
-            const visibleCount = Math.min(total, windowSize)
-            const firstSlot = centerIndex - Math.floor((visibleCount - 1) / 2)
+            const visibleCount = Math.min(total, size)
+            const firstSlot = center - Math.floor((visibleCount - 1) / 2)
 
             for (let i = 0; i < visibleCount; i++) {
                 const slot = firstSlot + i
-                slots[slot] = filtered[wrapIndex(anchor + slot - centerIndex, total)]
+                slots[slot] = filtered[wrapIndex(anchor + slot - center, total)]
             }
         }
 
@@ -780,6 +789,7 @@ Scope {
 
     onFilteredListChanged: ensureSelection()
     onSelectedSongIdChanged: computeWindow()
+    onWindowSizeChanged: computeWindow()
 
     // ==================================================================
     // 剪貼簿
@@ -1009,13 +1019,20 @@ Scope {
 
                     spacing: 0   // 剛好塞進容器高度,不留間距以避免超出
 
+                    // 容器放得下的列數(取奇數,游標才能在正中間),同步給 root.windowSize
+                    readonly property int fitRows: {
+                        const n = Math.floor(height / root.rowHeight)
+                        return Math.max(1, n % 2 === 0 ? n - 1 : n)
+                    }
+                    onFitRowsChanged: root.windowSize = fitRows
+
                     Repeater {
-                        // 整數 model:39 個 delegate 常駐,換歌單/移動游標時只更新內容,不重建
+                        // 整數 model:windowSize 個 delegate 常駐,換歌單/移動游標時只更新內容,不重建
                         model: root.windowSize
                         delegate: Rectangle {
                             id: delegateItem
                             width: playlistColumn.width
-                            height: 22
+                            height: root.rowHeight
                             radius: 20
 
                             // 這一列對應的歌曲(空位為 null);取代原本的 modelData
