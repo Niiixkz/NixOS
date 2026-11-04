@@ -987,12 +987,6 @@ Scope {
         id: panelVariants          // 其他地方用 panelVariants.instances 的話照舊
 
         widgetName: "musicPlayer"  // 就是你原本 keyboardFocus 比對的 "musicPlayer"
-        configs: ({
-            playlist: 0,
-            cover: 2,
-            nixVisualizer: 0,
-            playback: 0
-        })
 
         content: Item {
             Rectangle {
@@ -1148,33 +1142,40 @@ Scope {
                     }
                 }
             }
-            ClippingRectangle {
+            Rectangle {
                 id: cover
-                radius: 20
                 objectName: "cover"
                 color: "transparent"
                 visible: true
 
-                Image {
+                ClippingRectangle {
                     anchors.fill: parent
+                    anchors.margins: 2
+                    radius: 20
+                    color: "transparent"
+                    visible: true
 
-                    source: currentSong ? `/home/niiixkz/Music/${currentSong.file.split("/")[0]}/cover.avif` : ""
-                    asynchronous: true
-                    sourceSize.width: parent.width
-                    sourceSize.height: parent.height
+                    Image {
+                        anchors.fill: parent
 
-                    fillMode: Image.PreserveAspectFit
-                    horizontalAlignment: Image.AlignHCenter
-                    verticalAlignment: Image.AlignVCenter
+                        source: currentSong ? `/home/niiixkz/Music/${currentSong.file.split("/")[0]}/cover.avif` : ""
+                        asynchronous: true
+                        sourceSize.width: parent.width
+                        sourceSize.height: parent.height
 
-                    smooth: true
-                    antialiasing: true
-                }
+                        fillMode: Image.PreserveAspectFit
+                        horizontalAlignment: Image.AlignHCenter
+                        verticalAlignment: Image.AlignVCenter
 
-                Behavior on opacity {
-                    NumberAnimation {
-                        duration: 250
-                        easing.type: Easing.OutQuint
+                        smooth: true
+                        antialiasing: true
+                    }
+
+                    Behavior on opacity {
+                        NumberAnimation {
+                            duration: 250
+                            easing.type: Easing.OutQuint
+                        }
                     }
                 }
             }

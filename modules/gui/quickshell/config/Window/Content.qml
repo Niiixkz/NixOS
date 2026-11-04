@@ -8,7 +8,6 @@ Variants {
 
     // ── 由各 widget 注入 ──
     required property string widgetName   // 對應 Backend 的 name
-    required property var configs         // region 名稱 -> offset(名稱 = region Item 的 objectName)
     property Component content            // widget 的內容
 
     delegate: PanelWindow {
@@ -52,17 +51,16 @@ Variants {
             win.visible = keys.length > 0;
             if (!win.visible) return;
 
-            for (const key in root.configs) {
-                const item = win.region(key);
-                if (!item) continue;
+            // 直接走訪 loader 內有 objectName 的 region
+            for (const key in win._regions) {
+                const item = win._regions[key];
 
-                const offset = root.configs[key];
                 const rect = rects?.[key];
                 if (rect) {
-                    item.x = rect[0] + offset;
-                    item.y = rect[1] + offset;
-                    item.width = rect[2] - offset * 2;
-                    item.height = rect[3] - offset * 2;
+                    item.x = rect[0];
+                    item.y = rect[1];
+                    item.width = rect[2];
+                    item.height = rect[3];
                 }
                 item.opacity = keys.includes(key) ? 1 : 0;
             }

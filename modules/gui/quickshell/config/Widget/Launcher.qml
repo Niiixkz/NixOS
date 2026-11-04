@@ -221,9 +221,6 @@ Scope {
         id: panelVariants          // IpcHandler 還是用這個 id 取 instances
 
         widgetName: "launcher"
-        configs: ({
-            panel: 0
-        })
 
         content: Item {
             Rectangle {
