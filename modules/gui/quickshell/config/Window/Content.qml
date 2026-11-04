@@ -49,7 +49,6 @@ Variants {
         function callback(str, rects) {
             const keys = str === "" ? [] : str.split(",");
             win.visible = keys.length > 0;
-            if (!win.visible) return;
 
             // 直接走訪 loader 內有 objectName 的 region
             for (const key in win._regions) {

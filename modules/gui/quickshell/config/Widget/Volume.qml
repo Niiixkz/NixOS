@@ -201,9 +201,11 @@ Scope {
             "screenName": targetPanel.screenName,
             "name": "volume",
             "keyboard": root.isAdvanceSetting,
-            "regions": {
-                "panel": [1, root.panelW, root.panelH, 0],
-            },
+            // 小面板 = "panel"、大面板 = "fullpanel"
+            // 可見 region 名稱不同，Backend 會自己走 隱藏 → 調整大小 → 顯示
+            "regions": root.isAdvanceSetting
+                ? { "fullpanel": [1, root.panelW, root.panelH, 0] }
+                : { "panel": [1, root.panelW, root.panelH, 0] },
             "callback": targetPanel.callback
         })
     }
@@ -280,6 +282,7 @@ Scope {
                 radius: 20
                 color: "transparent"
                 visible: true
+                opacity: 0
 
                 Behavior on opacity {
                     NumberAnimation {
@@ -291,7 +294,6 @@ Scope {
                 // ── 小面板 ──
                 Item {
                     id: miniView
-                    visible: !root.isAdvanceSetting
                     x: root.padding
                     y: root.padding
                     width: root.miniContentW
@@ -330,10 +332,26 @@ Scope {
                     }
                 }
 
+            }
+
+            Rectangle {
+                id: fullpanel
+                objectName: "fullpanel"
+                radius: 20
+                color: "transparent"
+                visible: true
+                opacity: 0
+
+                Behavior on opacity {
+                    NumberAnimation {
+                        duration: 250
+                        easing.type: Easing.OutQuint
+                    }
+                }
+
                 // ── 大面板 ──
                 Item {
                     id: fullView
-                    visible: root.isAdvanceSetting
                     x: root.padding
                     y: root.padding
                     width: root.fullContentW
