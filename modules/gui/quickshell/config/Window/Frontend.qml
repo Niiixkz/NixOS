@@ -6,10 +6,17 @@ import Quickshell.Wayland
 
 import qs.Utils as Utils
 
+// 每個螢幕一個全螢幕 Overlay PanelWindow，包含鍵盤入口、螢幕邊框與 popup 池 (rectModel)。
+// popup 的位置來自 Backend.windowChange，由 updateRects 將既有 popup 與新 region 配對。
+// 配對演算法見 hungarianSolve 與 solveAssignment。
 Variants {
     model: Quickshell.screens
 
-    // 共用動畫（原本在 delegate 裡重複寫了 7 次）
+    // ==================================================================
+    // 動畫元件
+    // ==================================================================
+
+    // 時長皆為 250 ms。Spring 的貝茲曲線控制點 y 大於 1，過程會超出目標值後回彈
     component Smooth: NumberAnimation {
         duration: 250
         easing.type: Easing.OutQuint
@@ -36,12 +43,16 @@ Variants {
             bottom: true
         }
         color: "transparent"
+        // 空 Region 使 window 不接收指標輸入
         mask: Region { }
         WlrLayershell.layer: WlrLayer.Overlay
 
-        // ── 唯一的鍵盤入口 ──
-        // 只有焦點螢幕的 window 會拿 Exclusive,按鍵統一交給 Backend 派發給
-        // 該螢幕上最後開啟的 panel,各 widget 的 window 不再自己收按鍵
+        // ==================================================================
+        // 鍵盤焦點
+        // ==================================================================
+
+        // focusName 非 "" 且 focusScreen 為此螢幕時取得 Exclusive，否則為 None。
+        // 按鍵由 contentItem 接收後交給 Backend.dispatchKey。
         WlrLayershell.keyboardFocus: (Backend.focusName !== "" && Backend.focusScreen === screenName)
                                      ? WlrKeyboardFocus.Exclusive
                                      : WlrKeyboardFocus.None
@@ -51,25 +62,34 @@ Variants {
             Keys.onPressed: event => Backend.dispatchKey(event)
         }
 
-        // 面板池：每個項目描述一個 Rect 的狀態
-        // roles: x, y, w, h, shown, owner(request 名稱)
+        // ==================================================================
+        // popup 池與配對
+        // ==================================================================
+
+        // popup 池，項目只會新增，不會移除，以 shown 切換顯示。
+        // roles:
+        //   x, y, w, h : 位置與大小 (px)
+        //   shown      : 是否顯示
+        //   owner      : 所屬 request 名稱
         ListModel {
             id: rectModel
         }
 
-        // 匈牙利演算法 (Kuhn-Munkres, O(n^3))
-        // 輸入: costMatrix[i][j] = 第 i 個 row 配對第 j 個 col 的成本 (方陣，n x n)
-        // 輸出: rowAssign[i] = 配對到的 col index (0-indexed)
-        // 內部採用 1-indexed 版本（經典 e-maxx 實作），最後轉回 0-indexed
+        // ---- 匈牙利演算法 ----
+
+        // 匈牙利演算法 (Kuhn-Munkres)，時間複雜度 O(n^3)。
+        // 輸入:costMatrix[i][j] 為第 i 個 row 配對第 j 個 col 的成本，n x n 方陣。
+        // 輸出:rowAssign[i] 為第 i 個 row 配對到的 col index，0-indexed。
+        // 內部採用 1-indexed 的 e-maxx 實作，輸出前轉回 0-indexed。
         function hungarianSolve(costMatrix) {
             const n = costMatrix.length
             const INF = 1e15
 
             const u = new Array(n + 1).fill(0)
             const v = new Array(n + 1).fill(0)
-            const p = new Array(n + 1).fill(0) // p[j] = 配對到 col j 的 row (1-indexed)，0 表示未配對
+            // p[j]:配對到 col j 的 row (1-indexed)，0 表示未配對
+            const p = new Array(n + 1).fill(0)
             const way = new Array(n + 1).fill(0)
-            // minv / used 在每輪外層迴圈重複使用，不再每輪重新配置
             const minv = new Array(n + 1)
             const used = new Array(n + 1)
 
@@ -115,7 +135,7 @@ Variants {
                 } while (j0)
             }
 
-            // rowAssign[i-1] (0-indexed row) = j-1 (0-indexed col)
+            // 轉回 0-indexed:rowAssign[row] = col
             const rowAssign = new Array(n).fill(-1)
             for (let j = 1; j <= n; j++) {
                 if (p[j] > 0)
@@ -124,24 +144,28 @@ Variants {
             return rowAssign
         }
 
-        // 對「已顯示的舊視窗」與「新需求」做全域最小總距離配對
-        // shownItems: [{index, cx, cy}]，remainingOps: [{opIndex, x, y, w, h, cx, cy}]
-        // 回傳: [{ slot(model index), op }]，依 slot 由小到大排列
+        // ---- 配對 ----
+
+        // 求 shownItems 與 remainingOps 的最小總距離配對，距離為中心點的歐氏距離。
+        // shownItems   : [{index, cx, cy}]
+        // remainingOps : [{opIndex, x, y, w, h, owner, cx, cy}]
+        // 回傳 [{ slot, op }]，slot 為 rectModel 的 index，依 slot 由小到大排列。
+        // 配對數為 min(n, m)，n、m 任一為 0 時回傳 []。
         function solveAssignment(shownItems, remainingOps) {
             const n = shownItems.length
             const m = remainingOps.length
             if (n === 0 || m === 0)
                 return []
 
-            // 1 對 1 只有唯一解，不必跑演算法
             if (n === 1 && m === 1)
                 return [{ slot: shownItems[0].index, op: remainingOps[0] }]
 
             const size = Math.max(n, m)
-            const PADDING_COST = 1e6 // 遠大於任何真實距離，代表虛擬配對
+            // 虛擬 row / col 的成本，須大於任何真實距離
+            const PADDING_COST = 1e6
 
-            // 建立方陣：超出 n 或 m 的部分為虛擬 row/col，成本設為極大值，
-            // 讓演算法自然避免使用它們（除非別無選擇）
+            // n 與 m 不等時補虛擬 row / col 成 size x size 方陣，成本為 PADDING_COST，
+            // 演算法只在別無選擇時才會使用
             const cost = new Array(size)
             for (let i = 0; i < size; i++) {
                 const row = new Array(size).fill(PADDING_COST)
@@ -168,11 +192,18 @@ Variants {
             return matches
         }
 
-        // 依「最近中心點距離」進行舊視窗優先配對，不足才建立新視窗
+        // 依 operations 更新 rectModel，operations 為 Backend.windowChange 的 regions，
+        // 格式 [[x, y, width, height, ownerName], ...]。
+        // 流程:
+        //   1. 收集 shown 為 true 的 popup (shownItems)，並將 operations 轉為 remainingOps
+        //   2. 以 solveAssignment 求 shownItems 與 remainingOps 的配對
+        //   3. 未配對的 shown popup 設為 shown = false
+        //   4. 已配對的 popup 移動到配對 region 的位置
+        //   5. 未配對的 region 優先重用 shown 為 false 的 popup
+        //   6. 仍不足時才 append 新 popup
         function updateRects(operations) {
             const count = rectModel.count
 
-            // 收集目前已顯示的項目
             const shownItems = []
             for (let i = 0; i < count; i++) {
                 const it = rectModel.get(i)
@@ -185,7 +216,6 @@ Variants {
                 }
             }
 
-            // 待滿足的新需求
             const remainingOps = []
             for (let j = 0; j < operations.length; j++) {
                 const op = operations[j]
@@ -201,8 +231,7 @@ Variants {
                 })
             }
 
-            // 用匈牙利演算法求「已顯示項目」對「新需求」的全域最小總距離配對
-            // （比貪婪最近優先更好：貪婪法可能因為搶先配對到局部最近而導致全局總移動量更大）
+            // 不採用貪婪的最近優先:先配對到局部最近者，可能使總移動距離變大
             const matches = solveAssignment(shownItems, remainingOps)
             const usedSlots = new Set()
             const usedOps = new Set()
@@ -211,39 +240,34 @@ Variants {
                 usedOps.add(mt.op.opIndex)
             }
 
-            // 未被配對到需求的「已顯示」項目 -> 淡出隱藏（保留在池中）
             for (const s of shownItems) {
                 if (!usedSlots.has(s.index)) {
                     rectModel.setProperty(s.index, "shown", false)
                 }
             }
 
-            // 套用配對結果：移動既有已顯示視窗（一次 set 多個 role，只發一次 dataChanged）
-            // 本來就是 shown = true，維持不變 -> 呈現「移動」動畫
+            // 以一次 set 寫入多個 role，只發出一次 dataChanged。
+            // shown 維持 true，x / y / w / h 的 Behavior 生效，呈現移動動畫
             for (const mt of matches) {
                 const o = mt.op
                 rectModel.set(mt.slot, { x: o.x, y: o.y, w: o.w, h: o.h, owner: o.owner })
             }
 
-            // 尚未被滿足的新需求
             const leftoverOps = remainingOps.filter(o => !usedOps.has(o.opIndex))
             let next = 0
 
-            // 優先重用池中「隱藏」的舊視窗
-            // （此時沒被配對到的 slot 都已經是 shown = false，包含剛剛被淡出的）
+            // usedSlots 以外的 slot 此時皆為 shown = false，包含步驟 3 剛設為 false 者
             for (let i = 0; i < count && next < leftoverOps.length; i++) {
                 if (usedSlots.has(i))
                     continue
 
                 const o = leftoverOps[next++]
-                // 此時 shown 仍為 false，x/y 的 Behavior 會被 enabled: shown 停用
-                // 因此座標會瞬間跳到新位置，不會有移動動畫
+                // shown 為 false 時 x / y / width / height 的 Behavior 停用，座標直接到位，不播放移動動畫
                 rectModel.set(i, { x: o.x, y: o.y, w: o.w, h: o.h, owner: o.owner })
-                // shown 由 false -> true 是「屬性變化」，會觸發 opacity/scale 的淡入動畫
+                // shown 由 false 變為 true 屬於屬性變化，觸發 opacity / scale 的淡入動畫
                 rectModel.setProperty(i, "shown", true)
             }
 
-            // 舊視窗（含隱藏池）仍不夠滿足需求，才建立新視窗
             for (; next < leftoverOps.length; next++) {
                 const o = leftoverOps[next]
                 rectModel.append({
@@ -252,11 +276,10 @@ Variants {
                     w: o.w,
                     h: o.h,
                     owner: o.owner,
-                    shown: false // 先以隱藏狀態建立，座標直接到位
+                    shown: false
                 })
                 const newIndex = rectModel.count - 1
-                // 延後到下一個事件循環才設為 true，
-                // 讓 shown 的變化被視為「屬性改變」而非初始值，才能觸發淡入動畫
+                // 延後執行，使 shown 的變化被視為屬性變化而非初始值，才會觸發淡入動畫
                 Qt.callLater(function () {
                     if (newIndex < rectModel.count)
                         rectModel.setProperty(newIndex, "shown", true)
@@ -273,15 +296,20 @@ Variants {
             }
         }
 
-        // ── 螢幕邊框(原本獨立的 frame window,現在由這個 window 統一管理)──
-        // 畫在 panel 的 Rectangle 底下;焦點螢幕的邊框用 color9,其餘 color5,切換有動畫
+        // ==================================================================
+        // 螢幕邊框
+        // ==================================================================
+
+        // 位於 popup 之下。第一個 ShapePath 填滿整個螢幕並挖空內縮 inset 的圓角矩形，
+        // 第二個 ShapePath 描繪該圓角矩形的邊。focused 為 true 表示此螢幕為 Backend.focusScreen。
         Shape {
             id: frameShape
             anchors.fill: parent
             preferredRendererType: Shape.CurveRenderer
 
-            property real inset: 5
-            property real cornerRadius: 20
+            property real inset: 5              // 圓角矩形距螢幕邊緣 (px)
+            property real cornerRadius: 20      // 圓角半徑 (px)
+            // 圓角矩形各邊直線段的端點座標 (px)，ix 為水平方向，iy 為垂直方向
             property real ix1: inset + cornerRadius
             property real ix2: width - inset - cornerRadius
             property real iy1: inset + cornerRadius
@@ -340,6 +368,10 @@ Variants {
             }
         }
 
+        // ==================================================================
+        // popup 呈現
+        // ==================================================================
+
         Repeater {
             model: rectModel
             delegate: Rectangle {
@@ -353,7 +385,7 @@ Variants {
                 radius: 20
 
                 color: Utils.Colors.semiTransparentBackground
-                // 焦點螢幕上最後開啟的視窗 -> color9,其餘 color5,切換有動畫
+                // active 為 true 表示此 popup 屬於 Backend.focusName，且位於 Backend.focusScreen
                 readonly property bool active: model.owner === Backend.focusName
                                                && panelWindow.screenName === Backend.focusScreen
                 border.color: active ? Utils.Colors.color9 : Utils.Colors.color5
@@ -362,6 +394,7 @@ Variants {
                 Behavior on border.color { SmoothColor {} }
 
                 property bool shown: model.shown
+                // shown 為 false 後，待 opacity 淡出至 0 才隱藏
                 visible: shown || opacity > 0
                 opacity: shown ? 1 : 0
                 scale: shown ? 1.0 : 0.87
@@ -371,6 +404,8 @@ Variants {
                 Behavior on opacity { Smooth {} }
                 Behavior on scale { Smooth {} }
 
+                // x / y / width / height 的 Behavior 只在 shown 為 true 時啟用，
+                // shown 為 false 時座標與大小直接到位
                 Behavior on x {
                     enabled: popup.shown
                     Spring {}

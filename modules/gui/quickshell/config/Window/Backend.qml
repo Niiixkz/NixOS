@@ -6,34 +6,56 @@ import Quickshell.Hyprland
 
 import qs.Utils as Utils
 
+// 管理各螢幕上 request 的堆疊 (requestStack)、region 的可見性與座標，以及鍵盤焦點歸屬。
+// request 的任何變動都經 recompute 處理，結果以 windowChange 通知 Frontend，以 callback 通知 request 的提交者。
+// 鍵盤焦點與按鍵派發見「鍵盤焦點與按鍵派發」區段，衝突與座標計算見「可見性與座標計算」區段。
 Singleton {
-    // 目前所有的邊框請求，優先權高的在陣列前面（unshift 進去）
+    // ==================================================================
+    // 請求狀態
+    // ==================================================================
+
+    // 目前所有的 request，索引 0 的優先權最高 (pushWindow 以 unshift 插入)。
+    // 欄位:
+    //   screenName : 所屬螢幕名稱
+    //   name       : request 名稱，堆疊內唯一
+    //   regions    : { regionName: [index, width, height, offset] }
+    //   callback   : callback(visibleStr, rects)
+    //   keyboard   : 是否需要鍵盤
+    //   visible    : 目前可見的 region 名稱，由 calcVisibility 更新
     property var requestStack: []
 
-    // 上一次每個 owner 實際顯示的狀態（component 清單 + callback）
-    // owner 被 popWindow 掉之後，依然能從這裡拿到 callback 把畫面清空
+    // 上一次 recompute 完成時各 request 的狀態，key 為 "screenName::name"，
+    // 值為 { list, rects, callback }，list 為可見的 region 名稱。
+    // request 被 popWindow 移除後仍可由此取得 callback，用於清空畫面。
     property var previousStateMap: ({})
 
-    // ── 鍵盤焦點 / 按鍵分派 ──
-    // focusScreen:compositor 目前的焦點螢幕(跟著滑鼠/游標走),
-    //              Frontend 只有這個螢幕的 window 才有機會拿 Exclusive
-    // focusName  :焦點螢幕上「最後開啟」且需要鍵盤的 request;
-    //              焦點螢幕沒有這樣的 panel 時為空字串 -> 不抓任何輸入
-    //              同時也是 border 高亮的對象
+    // ==================================================================
+    // 鍵盤焦點與按鍵派發
+    // ==================================================================
+
+    // ---- 焦點狀態 ----
+
+    // focusScreen : compositor 的焦點螢幕名稱，只有此螢幕的 Frontend window 會取得 Exclusive 鍵盤焦點
+    // focusName   : focusScreen 上最後開啟、需要鍵盤且可見的 request 名稱，無則為 ""。
+    //               為 "" 時不取得任何輸入。同時為邊框高亮的對象
     property string focusName: ""
     property string focusScreen: ""
 
-    // compositor 的焦點螢幕名稱(目前用 Hyprland 取得)
+    // compositor 的焦點螢幕名稱，取自 Hyprland，取不到時為 ""
     readonly property string focusedMonitorName: Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : ""
     onFocusedMonitorNameChanged: updateFocus()
-    property var keyHandlers: ({})     // name -> function(event, screenName)
+
+    // ---- 按鍵派發 ----
+
+    property var keyHandlers: ({})     // request 名稱 -> function(event, screenName)
 
     function registerKeyHandler(name, fn) {
         keyHandlers[name] = fn;
     }
 
-    // 唯一的按鍵入口:Frontend 在焦點螢幕上的 window 收到按鍵後呼叫這裡,
-    // 直接派發給「焦點螢幕上最後開啟(堆疊最上層)、需要鍵盤、且可見」的 request
+    // 按鍵入口，Frontend 的 window 收到按鍵後呼叫。
+    // 派發對象:focusScreen 上堆疊最上層、keyboard 為 true 且 visible 非空的 request。
+    // 無派發對象或該 request 未註冊 handler 時不處理，event.accepted 恆設為 true。
     function dispatchKey(event) {
         const target = requestStack.find(r =>
             r.screenName === focusScreen && r.keyboard && r.visible.length > 0);
@@ -42,19 +64,24 @@ Singleton {
         event.accepted = true;
     }
 
+    // ---- 查詢 ----
+
     function isOpen(name, screenName) {
         return requestStack.some(r => r.name === name && r.screenName === screenName);
     }
 
-    // 焦點螢幕 = compositor 的焦點螢幕;
-    // owner = 該螢幕上堆疊最上層(最後開啟)、需要鍵盤、而且目前真的可見的 request。
-    // 焦點螢幕沒有 owner 就不抓輸入,滑鼠移到沒有 panel 的螢幕時輸入會還給該螢幕的視窗
+    // ---- 焦點更新 ----
+
+    // 重新決定 focusScreen 與 focusName。
+    //   focusScreen -> focusedMonitorName
+    //   focusName   -> focusScreen 上堆疊最上層、keyboard 為 true 且 visible 非空的 request，無則 ""
+    // 兩者皆未變時不動作。有變化且 focusName 非 "" 時呼叫 Utils.Functions.imeEnable(false)。
     function updateFocus() {
         const hasKb = r => r.keyboard && r.visible.length > 0;
 
         let screen = focusedMonitorName;
         if (screen === "") {
-            // 取不到 compositor 焦點時的後備:退回全域最後開啟的 panel 所在螢幕
+            // focusedMonitorName 為 "" 時的後備:取 requestStack 中最上層符合 hasKb 的 request 所在螢幕
             const top = requestStack.find(hasKb);
             screen = top ? top.screenName : "";
         }
@@ -69,10 +96,17 @@ Singleton {
         if (owner) Utils.Functions.imeEnable(false);
     }
 
-    // 螢幕目前所有可見 region 的實際座標/大小
-    // regions 格式：[[x, y, width, height, ownerName], ...]，空陣列代表這個螢幕沒有視窗
+    // ==================================================================
+    // 請求操作與狀態同步
+    // ==================================================================
+
+    // 螢幕上目前所有可見 region 的實際座標 (px)。
+    // regions 格式:[[x, y, width, height, ownerName], ...]，ownerName 為 request 名稱。
+    // 空陣列表示該螢幕沒有可見的 region。
     signal windowChange(var screenName, var regions)
 
+    // 加入 request 並置於 requestStack 索引 0，同名 request 先移除。
+    // request 欄位:screenName、name、regions、callback、keyboard (選填，預設 false)。
     function pushWindow(request) {
         requestStack = requestStack.filter(r => r.name !== request.name);
 
@@ -88,6 +122,8 @@ Singleton {
         recompute();
     }
 
+    // 將 request.regions 的各項合併至同名 request 的 regions，keyboard 有提供時一併更新。
+    // 找不到同名 request 時不動作。
     function updateWindow(request) {
         const target = requestStack.find(r => r.name === request.name);
 
@@ -108,21 +144,28 @@ Singleton {
         recompute();
     }
 
-    // 重新計算可見性與座標,把跟上次相比有變化的 owner 分成三類處理:
-    //   hide :有 region 消失 -> 先呼叫 callback 把它們收掉
-    //   show :有 region 出現 -> 等 regionsResized 之後再呼叫 callback 顯示
-    //   move :可見清單沒變,但 x/y/width/height 變了(例如 launcher 打字變寬)-> 立刻套用新座標
-    // callback 的簽名是 callback(visibleStr, rects),
-    // rects 格式:{ regionName: [x, y, width, height] },只包含目前可見的 region。
+    // 比較 previousStateMap 與目前狀態，有變化的 request 依下列三類處理:
+    //   move :visible 不變，座標或大小改變 -> 立即呼叫 callback
+    //   hide :有 region 消失             -> 立即呼叫 callback，visibleStr 只含仍可見的 region
+    //   show :有 region 出現             -> 延遲到 notifyRegionResize 之後再呼叫 callback
+    // 執行順序:
+    //   1. move 的 callback
+    //   2. 有 hide 時，執行 hide 的 callback，延遲 250 ms 後進入第 3 步；無 hide 時直接進入第 3 步
+    //   3. notifyRegionResize
+    //   4. 延遲 250 ms 後執行 show 的 callback
+    // callback 簽名為 callback(visibleStr, rects)，visibleStr 為以 "," 連接的 region 名稱，
+    // rects 為 { regionName: [x, y, width, height] }，只含目前可見的 region。
     function recompute() {
-        const screens = screenMap();   // 整個流程只查一次螢幕
+        // screens 在整個流程中共用，只查詢一次
+        const screens = screenMap();
 
         calcVisibility(screens);
-        updateFocus();   // 可見性算完就能決定 owner,在 notifyRegionResize 之前先定案
+        // 先於 notifyRegionResize 更新焦點，使 windowChange 送出時 focusName 已確定
+        updateFocus();
 
         const currentStateMap = {};
         for (const r of requestStack) {
-            const key = r.screenName + "::" + r.name;   // 帶上 screenName
+            const key = r.screenName + "::" + r.name;
             currentStateMap[key] = {
                 list: r.visible,
                 rects: computeRects(r, screens),
@@ -151,7 +194,7 @@ Singleton {
 
                 const callback = curr ? curr.callback : prev.callback;
 
-                // 只有座標/大小變了:不需要 hide/show 流程,直接套用
+                // visible 不變而座標或大小改變:歸為 move
                 if (listSame) {
                     moveCalls.push({ callback, list: currList, rects: currRects });
                     return;
@@ -168,13 +211,12 @@ Singleton {
                 }
         });
 
-        // show 是延遲執行的,這段時間內 rects 可能又被 move 更新過,
-        // 所以執行當下改拿 previousStateMap 裡最新的 rects,避免用舊座標蓋回去。
+        // show 延遲執行，期間 rects 可能被 move 更新，
+        // 因此執行時改取 previousStateMap 中最新的 rects，避免以舊座標覆蓋。
         const show = () => {
             showCalls.forEach(({ key, callback }) => {
                 const latest = previousStateMap[key];
-                // owner 在等待期間已被 pop(或這個螢幕上已不存在):
-                // 它的 hide 早就處理過了,不能再把畫面叫回來
+                // 等待期間 request 已不在 previousStateMap 中:其 hide 已處理，不再呼叫 callback
                 if (!latest) return;
                 callback(latest.list.join(","), latest.rects);
             });
@@ -197,6 +239,10 @@ Singleton {
         previousStateMap = currentStateMap;
     }
 
+    // ==================================================================
+    // 可見性與座標計算
+    // ==================================================================
+
     // screenName -> screen 物件
     function screenMap() {
         const map = {};
@@ -204,7 +250,8 @@ Singleton {
         return map;
     }
 
-    // 算出某個 request 目前「可見」的每個 region 的實際 [x, y, width, height]
+    // 計算 request 中每個可見 region 的實際座標，回傳 { regionName: [x, y, width, height] }。
+    // 找不到 request 所屬螢幕時回傳 {}。
     function computeRects(r, screens = screenMap()) {
         const rects = {};
         const screen = screens[r.screenName];
@@ -222,8 +269,9 @@ Singleton {
         return rects;
     }
 
-    // 只有同一個螢幕的 region 才會互相判斷碰撞；
-    // 優先權高的（陣列前面）先決定可見，再往後擋住較低優先權的重疊 region
+    // 依 requestStack 順序決定各 request 的 visible。
+    // 優先權高的 (索引小的) 先決定，再從優先權較低的 request 的 visible 移除與其衝突的 region。
+    // 只比較同一螢幕上的 region。
     function calcVisibility(screens = screenMap()) {
         const stack = requestStack;
 
@@ -236,7 +284,6 @@ Singleton {
             if (upper.visible.length === 0) continue;
 
             const screen = screens[upper.screenName];
-            // 上層 region 的座標只算一次，不用在每次比對時重算
             const upperBoxes = upper.visible.map(n => regionBox(screen, upper.regions[n]));
 
             for (let j = i + 1; j < stack.length; j++) {
@@ -251,12 +298,13 @@ Singleton {
         }
     }
 
+    // 對每個螢幕發出 windowChange，regions 為該螢幕上所有 request 的可見 region。
+    // 每個 region 末端附上 request 名稱，Frontend 以此與 focusName 比對，判斷是否為焦點視窗。
     function notifyRegionResize() {
         const screens = Quickshell.screens;
         const screenMapByName = {};
         const perScreen = {};
 
-        // 每個 rect 多帶一個 owner(request 名稱),Frontend 靠它判斷是不是焦點視窗
         screens.forEach(s => {
                 screenMapByName[s.name] = s;
                 perScreen[s.name] = [];
@@ -275,11 +323,15 @@ Singleton {
         screens.forEach(s => windowChange(s.name, perScreen[s.name]));
     }
 
+    // ==================================================================
+    // 比較與幾何工具
+    // ==================================================================
+
     function arraysEqual(a, b) {
         return a.length === b.length && a.every((v, i) => v === b[i]);
     }
 
-    // rects 格式 { name: [x, y, w, h] }，逐項比較（取代 JSON.stringify）
+    // rects 格式:{ regionName: [x, y, width, height] }
     function rectsEqual(a, b) {
         const keys = Object.keys(a);
         if (keys.length !== Object.keys(b).length) return false;
@@ -294,7 +346,7 @@ Singleton {
         return true;
     }
 
-    // region -> { index, x, y, w, h }
+    // region -> { index, x, y, w, h }，screen 不存在時 x、y 為 NaN
     function regionBox(screen, region) {
         const [index, w, h, offset] = region;
         if (!screen) return { index, x: NaN, y: NaN, w, h };
@@ -302,12 +354,15 @@ Singleton {
         return { index, x, y, w, h };
     }
 
+    // 衝突判斷:
+    //   index 相同 -> 衝突
+    //   x 為 NaN   -> 不衝突 (找不到螢幕，無法計算座標)
+    //   其餘       -> 矩形相交即衝突，邊界相接視為相交
     function boxesConflict(a, b) {
         if (a.index === b.index) {
             return true;
         }
 
-        // 找不到螢幕時無法算座標，只能靠 index 判斷
         if (isNaN(a.x) || isNaN(b.x)) {
             return false;
         }
@@ -324,6 +379,12 @@ Singleton {
         return boxesConflict(regionBox(screen, r0), regionBox(screen, r1));
     }
 
+    // 依 index 算出 region 左上角的座標 [x, y] (px)，與螢幕邊緣保留 20 px。
+    // index 對應的位置:
+    //   0 左上   1 上中   2 右上   3 右中
+    //   4 右下   5 下中   6 左下   7 左中
+    // offset 只作用於 1、3、5、7，沿邊緣順時針為正 (1 向右、3 向下、5 向左、7 向上)。
+    // index 不在 0-7 時回傳 undefined。
     function regionToCoordinate(screen, index, width, height, offset) {
         const W = screen.width;
         const H = screen.height;

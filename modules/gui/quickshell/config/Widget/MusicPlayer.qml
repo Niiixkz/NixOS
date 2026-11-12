@@ -9,6 +9,9 @@ import Quickshell.Io
 import qs.Window as Window
 import qs.Utils as Utils
 
+// mpd 音樂播放器面板。
+// 歌曲清單與播放順序由本地維護 (songList),mpd playlist 僅保存目前播放的一首。
+// 按鍵處理見 handleKey,面板區域設定見檔案末端的 IpcHandler。
 Scope {
     id: root
 
@@ -17,15 +20,14 @@ Scope {
     // ==================================================================
     readonly property string mpdSocketPath: "/run/mpd/socket"
     readonly property string musicRoot: "/home/niiixkz/Music"
-    readonly property string confirmWord: "Yes"     // 刪除確認字串,大小寫必須完全一致
-    readonly property int defaultVolume: 44         // 播放 / 恢復播放時套用的音量
+    readonly property string confirmWord: "Yes"     // 刪除確認字串,區分大小寫
+    readonly property int defaultVolume: 44         // 播放與恢復播放時設定的音量 (0-100)
 
-    // 每一列歌曲的高度(playlist 列數由容器高度 / rowHeight 自動算出)
+    // 播放清單每列高度 (px),列數 = 容器高度 / rowHeight
     readonly property int rowHeight: 22
 
-    // 顯示列數,不捲動;游標固定在正中間 (index = centerIndex)
-    // windowSize 由 playlist 容器高度自動決定(見 playlistColumn.fitRows),
-    // 一律取奇數,讓游標能在正中間
+    // 播放清單顯示列數,恆為奇數,由 playlistColumn.fitRows 寫入。
+    // 游標固定於 centerIndex,清單不捲動。
     property int windowSize: 1
     readonly property int centerIndex: Math.floor(windowSize / 2)
 
@@ -46,47 +48,43 @@ Scope {
     // ==================================================================
     // 資料狀態
     // ==================================================================
-    // songList 是本地維護的完整歌曲清單(來源為 mpd 的 listallinfo),
-    // 啟動時洗牌一次,陣列順序即本地播放順序,
-    // 每首歌的 id 就是它在陣列中的 index(由 assignIds() 統一指定)。
+    // 本地完整歌曲清單,來源為 mpd listallinfo,載入時洗牌。
+    // 陣列順序即播放順序,song.id 等於陣列 index (assignIds)。
     // 欄位: id / title / artist / albumartist / album / file / searchText
     property var songList: []
-    property string filterText: ""      // 模糊搜尋字串
-    property int currentSongId: -1      // 正在播放的歌曲 id
-    property int selectedSongId: -1     // 游標選中的歌曲 id (j/k 移動、Enter 播放)
+    property string filterText: ""      // 搜尋字串,以空白分隔多個關鍵字
+    property int currentSongId: -1      // 播放中的歌曲 id,-1 表示無
+    property int selectedSongId: -1     // 游標所在的歌曲 id,-1 表示無
     readonly property var currentSong: songById(currentSongId) || null
 
     // 操作模式: "normal" | "search" | "confirm"
     property string mode: "normal"
 
-    property var windowList: []         // 畫面上顯示的歌曲,長度為 windowSize(依 playlist 高度自動決定),空位為 null
+    property var windowList: []         // 顯示中的歌曲,長度為 windowSize,空位為 null
 
-    // 播放進度(由 statusSocket 輪詢更新)
+    // 播放進度 (秒),由 statusSocket 更新
     property real elapsedTime: 0
     property real durationTime: 0
     property bool isPlaying: false
 
-    // 視覺化頻譜資料(由 nixVisualizerProcess 更新)
+    // 頻譜資料:barCount 為 bar 數量,audioData 由 nixVisualizerProcess 更新
     readonly property int barCount: 130
     property var audioData: []
 
     // ==================================================================
     // 流程旗標
     // ==================================================================
-    // mpd 的 playlist 永遠只有 0~1 首(目前播放的那首),每次切歌都是 clear + add + play。
-    // 切歌期間會短暫出現 stop 狀態,switchingTrack 用來避免 idle 監聽把它誤判成
-    // 「自然播完」而造成連續換歌。
+    // mpd playlist 僅保存目前播放的一首,切歌流程為 clear + add + play。
+    // 切歌期間 mpd 會短暫進入 stop,switchingTrack 為 true 時 idleSocket 不視為播完。
     property bool switchingTrack: false
-    property bool updatingDb: false         // 正在更新 mpd 資料庫(期間擋掉重複的 u 鍵)
-    property bool deleting: false           // 正在刪除檔案
-    property bool resumeAfterDelete: false  // 刪除了正在播放的歌,且當時在播放 -> 刪完後自動播放新選中的歌
+    property bool updatingDb: false         // mpd 資料庫更新中,期間不接受再次更新
+    property bool deleting: false           // 檔案刪除進行中
+    property bool resumeAfterDelete: false  // 刪除範圍包含播放中的歌且原為播放狀態,刪除完成後播放游標所在的歌曲
 
-    // ------------------------------------------------------------------
-    // 搜尋列右側「通用狀態區」(資料庫更新提示與刪除確認共用)
-    //   statusLabel  : 固定顯示的前綴文字(空字串 = 不顯示)
-    //   statusTarget : 需要逐字輸入的目標字串(可為空)
-    //   statusTyped  : 目標字串已正確輸入的字元數(已輸入的字母會變亮)
-    // ------------------------------------------------------------------
+    // ---- 搜尋列右側狀態區 (資料庫更新提示 / 刪除確認) ----
+    //   statusLabel  : 前綴文字,空字串時不顯示
+    //   statusTarget : 需逐字輸入的字串,可為空
+    //   statusTyped  : statusTarget 已正確輸入的字元數
     property int statusTyped: 0
     readonly property string statusTarget: mode === "confirm" ? confirmWord : ""
     readonly property string statusLabel: {
@@ -107,22 +105,21 @@ Scope {
     // 小工具
     // ==================================================================
 
-    // 將 index 包回 [0, length) 範圍(正確處理負數)
+    // 將 index 取模至 [0, length),支援負數
     function wrapIndex(index, length) {
         return ((index % length) + length) % length
     }
 
-    // 以 id 查詢歌曲
     function songById(id) {
         return songList[id]
     }
 
-    // mpd protocol 字串跳脫(雙引號包起來,反斜線 / 引號需要 escape)
+    // 以雙引號包住字串,並跳脫反斜線與雙引號 (mpd 指令引數格式)
     function mpdQuote(str) {
         return '"' + String(str).replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"'
     }
 
-    // mpd 回應結束行(OK 或 ACK)
+    // 是否為 mpd 回應的結束行 (OK / ACK)
     function isResponseEnd(line) {
         return line.startsWith("OK") || line.startsWith("ACK")
     }
@@ -131,7 +128,7 @@ Scope {
         return status.startsWith("OK")
     }
 
-    // 解析 "key: value" 形式的回應行,不是此格式則回傳 null
+    // 解析 "key: value" 行,格式不符時回傳 null
     function parseField(line) {
         const sep = line.indexOf(":")
         if (sep === -1)
@@ -139,7 +136,7 @@ Scope {
         return { key: line.slice(0, sep), value: line.slice(sep + 1).trim() }
     }
 
-    // Fisher-Yates 洗牌,回傳新陣列(不改動原陣列)
+    // Fisher-Yates 洗牌,回傳新陣列,不修改輸入
     function shuffleList(list) {
         const arr = list.slice()
         for (let i = arr.length - 1; i > 0; i--) {
@@ -151,23 +148,15 @@ Scope {
         return arr
     }
 
-    // 依陣列目前順序重新指定 id = index
+    // 回傳新陣列,各歌曲的 id 設為其陣列 index
     function assignIds(list) {
         return list.map((song, index) => Object.assign({}, song, { id: index }))
     }
 
-    // ------------------------------------------------------------------
-    // 篩選 / 模糊搜尋
-    // ------------------------------------------------------------------
+    // ---- 篩選 ----
 
-    // 以空白切開關鍵字,每個關鍵字都必須出現在 title / artist / album 合併文字中
-    // function getFilteredList() {
-    //     const keywords = filterText.toLowerCase().split(/\s+/).filter(k => k.length > 0)
-    //     if (keywords.length === 0)
-    //         return songList
-
-    //     return songList.filter(song => keywords.every(k => song.searchText.includes(k)))
-    // }
+    // 搜尋結果。filterText 以空白切成關鍵字,每個關鍵字都須包含於 song.searchText。
+    // filterText 為空時等於 songList。
 
     readonly property var filteredList: {
         const keywords = filterText.toLowerCase().split(/\s+/).filter(k => k.length > 0)
@@ -176,13 +165,13 @@ Scope {
             : songList.filter(song => keywords.every(k => song.searchText.includes(k)))
     }
 
-    function getFilteredList() { return filteredList }   // 舊呼叫點不用改
+    function getFilteredList() { return filteredList }
 
     // ==================================================================
     // MPD socket
     // ==================================================================
 
-    // 共用的 mpd socket:斷線自動重連、記錄是否已收到第一行 banner、送出一行文字
+    // mpd socket 基底:斷線自動重連,記錄 banner 是否已讀取,提供 sendLine()
     component MpdSocket: Socket {
         property bool bannerConsumed: false
 
@@ -198,16 +187,16 @@ Scope {
         }
     }
 
-    // 指令佇列 socket:所有一次性指令都透過這條連線依序送出。
-    // mpd protocol 一次只能有一個指令在途,所以自行維護 queue,
-    // 上一個指令收到 OK/ACK 後才會送出下一個。
+    // 指令 socket:一次性指令的唯一出口。
+    // mpd 同一連線同時只能有一個指令在途,故以 queue 排隊,
+    // 收到上一個指令的 OK / ACK 後才送出下一個。
     MpdSocket {
         id: commandSocket
         path: root.mpdSocketPath
 
         property var queue: []              // 等待送出的 { command, callback }
-        property var inFlight: null         // 已送出、等待回應的指令
-        property var responseLines: []      // 目前指令已收到的回應行
+        property var inFlight: null         // 已送出、尚未收到 OK / ACK 的指令,無則 null
+        property var responseLines: []      // 在途指令已收到的回應行,不含結尾的 OK / ACK
 
         function enqueue(command, callback) {
             queue.push({ command: command, callback: callback })
@@ -225,7 +214,7 @@ Scope {
         parser: SplitParser {
             splitMarker: "\n"
             onRead: function(line) {
-                // 第一行是 mpd 的 banner,例如 "OK MPD 0.23.x"
+                // 連線後第一行為 banner,例如 "OK MPD 0.23.x"
                 if (!commandSocket.bannerConsumed) {
                     commandSocket.bannerConsumed = true
                     root.fetchLibrary()
@@ -250,23 +239,22 @@ Scope {
         }
     }
 
-    // 送出單一指令。callback(lines, status) 可省略
+    // 排入單一指令。callback(lines, status) 可省略,lines 為回應行,status 為結尾的 OK / ACK 行
     function sendMpdCommand(command, callback) {
         commandSocket.enqueue(command, callback)
     }
 
-    // 以 command list 一次送出多個指令(整串只會收到一個 OK/ACK)
+    // 以 command_list 送出多個指令,整批只回傳一個 OK / ACK
     function sendMpdCommandList(commands, callback) {
         sendMpdCommand("command_list_begin\n" + commands.join("\n") + "\ncommand_list_end", callback)
     }
 
-    // 狀態輪詢 socket:每 0.5 秒送一次 "status",更新進度條所需的
-    // elapsed / duration / state。不負責判斷歌曲是否播完(交給 idleSocket)。
+    // 狀態 socket:每 500 ms 送出 "status",更新 elapsedTime / durationTime / isPlaying。
     MpdSocket {
         id: statusSocket
         path: root.mpdSocketPath
 
-        property bool busy: false           // 已送出 status、尚未收到回應
+        property bool busy: false           // 已送出 "status"、尚未收到結尾的 OK / ACK
 
         parser: SplitParser {
             splitMarker: "\n"
@@ -312,15 +300,14 @@ Scope {
         }
     }
 
-    // idle 監聽 socket:只在乎「歌曲何時自然播完」。
-    // 送 "idle player" 阻塞等待播放狀態變化,有回應就查 "status",
-    // 若 state 變成 stop 且不是自己在切歌(switchingTrack),
-    // 代表自然播完,交給 advanceTrack(1) 決定接下來播什麼。
+    // idle socket:偵測歌曲自然播完。
+    // 流程:"idle player" 阻塞至播放狀態變化 -> 送出 "status" ->
+    // state 為 stop 且 switchingTrack 為 false 時呼叫 advanceTrack(1) -> 重新 "idle player"。
     MpdSocket {
         id: idleSocket
         path: root.mpdSocketPath
 
-        property string awaiting: "idle"    // 正在等待哪個指令的回應: "idle" | "status"
+        property string awaiting: "idle"    // 在途指令: "idle" | "status"
 
         function sendIdle() {
             awaiting = "idle"
@@ -337,8 +324,7 @@ Scope {
                 }
 
                 if (idleSocket.awaiting === "idle") {
-                    // idle 因 player 有變化而返回 -> 查詢目前狀態
-                    // (其餘如 "changed: player" 直接忽略)
+                    // "changed: player" 等行忽略,收到結尾後改送 "status"
                     if (root.isResponseEnd(line)) {
                         idleSocket.awaiting = "status"
                         idleSocket.sendLine("status")
@@ -362,7 +348,7 @@ Scope {
     // 歌曲庫載入
     // ==================================================================
 
-    // 解析 listallinfo 的回應行,回傳歌曲陣列(尚未洗牌、未指定 id)
+    // 解析 listallinfo 回應,回傳歌曲陣列 (未洗牌、未指定 id)
     function parseLibrary(lines) {
         const songs = []
         let song = null
@@ -383,15 +369,15 @@ Scope {
             }
         }
 
-        // 預先組好搜尋用文字,避免每次篩選都重新串接
+        // searchText:title / artist / album 以空白串接並轉小寫,供篩選使用
         songs.forEach(s => {
             s.searchText = (s.title + " " + s.artist + " " + s.album).toLowerCase()
         })
         return songs
     }
 
-    // 查詢 mpd 目前實際播放的 file / elapsed / duration。
-    // 若沒有在播放,callback 的 file 為 null。
+    // 查詢 mpd 目前的 file / elapsed / duration,以 callback(file, elapsed, duration) 回傳。
+    // 無目前歌曲或查詢失敗時 file 為 null。
     function fetchPlaybackState(callback) {
         sendMpdCommandList(["currentsong", "status"], (lines, status) => {
             if (!isOk(status)) {
@@ -420,8 +406,8 @@ Scope {
         })
     }
 
-    // 取得完整歌曲庫:洗牌並指定本地 id,
-    // 若 mpd 正在播放其中一首就沿用其進度,否則停在第 0 首。
+    // 載入歌曲庫:洗牌並指定 id。
+    // mpd 目前歌曲存在於清單內時沿用該歌曲與進度,否則 currentSongId / selectedSongId 設為 0。
     function fetchLibrary() {
         sendMpdCommand("listallinfo", (lines, status) => {
             if (!isOk(status)) {
@@ -451,10 +437,10 @@ Scope {
         })
     }
 
-    // 以新的歌曲順序取代 songList(洗牌 / 刪除後共用)。
-    // id 會依新順序重新指定,所以以 file 為準,把正在播放與游標選中的歌對回新 id;
-    // 對不到(file 為 null 或已不在新清單中)則為 -1,之後由 ensureSelection() 補上游標。
-    // 先更新兩個 id 再換清單,避免中間出現指向錯誤歌曲的狀態。
+    // 以 list 取代 songList (reshuffle / finishDelete 共用)。
+    // id 依新順序重新指定,currentSongId / selectedSongId 以 file 對回新 id;
+    // file 為 null 或不在新清單中時為 -1,游標由 ensureSelection() 補上。
+    // 先更新兩個 id 再更新 songList,避免出現指向錯誤歌曲的中間狀態。
     function applySongList(list, playingFile, selectedFile) {
         const songs = assignIds(list)
         const idOfFile = file => {
@@ -467,7 +453,7 @@ Scope {
         songList = songs
     }
 
-    // s 鍵:重新洗牌本地播放順序,不中斷目前播放,游標回到正在播放的歌
+    // 重新洗牌 songList,不中斷 mpd 播放,游標移至播放中的歌曲
     function reshuffle() {
         if (songList.length === 0)
             return
@@ -480,7 +466,7 @@ Scope {
     // 播放控制
     // ==================================================================
 
-    // 清空 mpd playlist、加入指定歌曲並播放
+    // 清空 mpd playlist,加入 song 並播放,同時設定 defaultVolume
     function playSong(song) {
         if (!song)
             return
@@ -496,15 +482,13 @@ Scope {
         )
     }
 
-    // Enter:播放游標選中的歌曲
     function playSelected() {
         playSong(songById(selectedSongId))
     }
 
-    // H / L 以及「自然播完」共用的換歌邏輯。
-    // direction: -1 = 上一首, +1 = 下一首
-    //   - 正在播放的歌在篩選結果中 -> 播放篩選結果中的上一首 / 下一首
-    //   - 不在篩選結果中           -> 不分方向,播放游標選中的那首
+    // 切換歌曲 (H / L 與自然播完共用),direction: -1 上一首,+1 下一首。
+    //   播放中的歌在 filteredList 內 -> 播放其前 / 後一首 (循環)
+    //   不在 filteredList 內         -> 不分方向,播放游標所在的歌曲
     function advanceTrack(direction) {
         const filtered = getFilteredList()
         if (filtered.length === 0)
@@ -538,7 +522,7 @@ Scope {
         })
     }
 
-    // 反覆查詢 status,直到 updating_db 消失,再重新載入歌曲庫
+    // 每 300 ms 查詢 status,updating_db 消失後呼叫 fetchLibrary()
     function pollUpdateStatus() {
         sendMpdCommand("status", (lines, status) => {
             if (!isOk(status)) {
@@ -567,12 +551,13 @@ Scope {
     // 刪除歌曲 (d)
     // ==================================================================
 
-    // 檔案與專輯資料夾都有 +i,所以流程是:
-    //   1. 先解除涉及的專輯資料夾的 +i(否則資料夾內不能刪檔)
-    //   2. 解除歌曲 +i 並刪除,成功的才回報 (stdout 一行一個 file)
-    //   3. 檢查每個動到的資料夾:除了 cover.avif 外沒有其他檔案 -> 刪封面、刪資料夾;
-    //      否則把資料夾 +i 補回去
-    // chattr 需要 root,這裡用 `sudo -n chattr`(需 sudoers 設 NOPASSWD)。
+    // 刪除腳本。參數: $1 = musicRoot,其餘為歌曲相對路徑 ("專輯資料夾/檔名")。
+    // 檔案與專輯資料夾皆設有 immutable 屬性 (+i),步驟:
+    //   1. 解除涉及的專輯資料夾 +i
+    //   2. 逐檔解除 +i 並刪除,刪除成功者輸出至 stdout,一行一個
+    //   3. 逐個資料夾檢查:除 cover.avif 外無其他檔案 -> 刪除 cover.avif 與資料夾;
+    //      否則恢復資料夾 +i
+    // chattr 以 `sudo -n` 執行,需 sudoers 設定 NOPASSWD。
     readonly property string deleteScript: [
         'root="$1"; shift',
         'declare -A dirs',
@@ -605,7 +590,7 @@ Scope {
         }
     }
 
-    // 只接受「專輯資料夾/檔名」兩層結構,避免 ".." 之類的路徑跑出 musicRoot
+    // 僅接受 "專輯資料夾/檔名" 兩層路徑,排除 ".." 等跳出 musicRoot 的路徑
     function isSafeSongPath(file) {
         const parts = String(file).split("/")
         return parts.length === 2
@@ -613,7 +598,8 @@ Scope {
             && parts[1] !== ""
     }
 
-    // d:進入刪除確認。搜尋字串為空時不動作(避免誤刪整個音樂庫)
+    // 進入刪除確認模式。以下情況不動作:filterText 為空 (防止刪除整個歌曲庫)、
+    // 資料庫更新中、刪除中、搜尋結果中無合法路徑。
     function requestDelete() {
         if (filterText.trim() === "" || updatingDb || deleting)
             return
@@ -629,7 +615,7 @@ Scope {
         mode = "normal"
     }
 
-    // 確認通過後,刪除「目前搜尋結果」中的所有歌曲
+    // 刪除 filteredList 中路徑合法的所有歌曲
     function executeDelete() {
         const targets = getFilteredList().filter(s => isSafeSongPath(s.file))
 
@@ -641,8 +627,8 @@ Scope {
 
         deleting = true
 
-        // 正在播放的歌也要被刪:先清空 mpd,並暫時擋住 idle 的「自然播完」判斷,
-        // 避免它自動跳去播下一首同樣即將被刪除的歌
+        // 播放中的歌在刪除範圍內:清空 mpd playlist,並以 switchingTrack
+        // 暫停 idleSocket 的播完判斷,避免自動播放同樣待刪除的下一首
         resumeAfterDelete = false
         if (targets.some(s => s.id === currentSongId)) {
             resumeAfterDelete = isPlaying
@@ -654,8 +640,8 @@ Scope {
         deleteProcess.running = true
     }
 
-    // 刪除後游標該停在哪首:從正在播放(不可用則游標)的歌開始往後循環,
-    // 找到第一首沒被刪除的歌;全部都被刪光則回傳 null
+    // 回傳刪除後游標應停留的歌曲:從播放中的歌 (無則游標所在的歌) 起循環往後,
+    // 第一首不在 deleted (file 的 Set) 內者;全部被刪除時回傳 null
     function findNextSurvivor(deleted) {
         let start = songList.findIndex(s => s.id === currentSongId)
         if (start === -1)
@@ -671,24 +657,24 @@ Scope {
         return null
     }
 
-    // 刪除完成後,依腳本回報「確實刪掉了」的檔案同步本地清單
+    // 依腳本回報已刪除的檔案 (deletedFiles) 更新 songList
     function finishDelete(deletedFiles) {
         const deleted = new Set(deletedFiles)
         const survivors = songList.filter(s => !deleted.has(s.file))
-        const playingFile = currentSong ? currentSong.file : null    // 若已被刪,applySongList 會對應成 -1
+        const playingFile = currentSong ? currentSong.file : null    // 播放中的歌已被刪除時,applySongList 將其 id 設為 -1
         const next = findNextSurvivor(deleted)
 
-        // 先清掉搜尋,讓游標在完整清單上歸位
+        // 清除搜尋,使游標在完整清單中定位
         filterText = ""
         applySongList(survivors, playingFile, next ? next.file : null)
 
         switchingTrack = false
         deleting = false
 
-        // 通知 mpd 檔案已消失(不呼叫 fetchLibrary,所以不會重新洗牌)
+        // 通知 mpd 更新資料庫。不呼叫 fetchLibrary,故不重新洗牌
         sendMpdCommand("update")
 
-        // 正在播的歌被刪 -> 開始播放新游標所在的那首
+        // 播放中的歌被刪除且原為播放狀態時,播放游標所在的歌曲
         if (resumeAfterDelete)
             playSelected()
         resumeAfterDelete = false
@@ -713,6 +699,7 @@ Scope {
         stdout: SplitParser {
             splitMarker: "\n"
             onRead: data => {
+                // 每行輸出為逗號分隔的各 bar 高度
                 root.audioData = data.trim().split(",").map(Number)
             }
         }
@@ -722,8 +709,8 @@ Scope {
     // 游標(選取)與顯示視窗
     // ==================================================================
 
-    // 確保 selectedSongId 在目前篩選結果中仍然有效;
-    // 無效時優先退回正在播放的歌,否則退回第一首
+    // 確保 selectedSongId 位於 filteredList 內。
+    // 不在時依序退回播放中的歌、第一首,filteredList 為空時設為 -1。最後重算 windowList。
     function ensureSelection() {
         const filtered = getFilteredList()
 
@@ -737,7 +724,7 @@ Scope {
         computeWindow()
     }
 
-    // 游標在篩選結果中循環移動 delta 格
+    // 游標在 filteredList 內循環移動 delta 格
     function moveSelection(delta) {
         const filtered = getFilteredList()
         if (filtered.length === 0)
@@ -747,15 +734,14 @@ Scope {
         selectedSongId = filtered[wrapIndex(selectedIndex + delta, filtered.length)].id
     }
 
-    // 以游標為中心,在固定 windowSize 個格子中填入前後的歌曲。
-    // 歌曲數不足 windowSize 時只填中間的 visibleCount 格(不重複填滿),其餘為 null;
-    // 歌曲數 >= windowSize 時整個視窗填滿並循環銜接。
+    // 重算 windowList:長度 windowSize,游標所在的歌曲位於 centerIndex。
+    //   歌曲數 < windowSize  -> 僅填中央 visibleCount 格,其餘為 null
+    //   歌曲數 >= windowSize -> 填滿,首尾循環銜接
     function computeWindow() {
         const filtered = getFilteredList()
         const total = filtered.length
         const size = windowSize
-        // 不直接讀 centerIndex:windowSize 剛改變時,onWindowSizeChanged 可能比
-        // centerIndex 的 binding 更早執行,會讀到舊值,所以這裡自己從 size 算
+        // 不使用 centerIndex:onWindowSizeChanged 可能先於 centerIndex 的 binding 執行,會讀到舊值
         const center = Math.floor(size / 2)
         const slots = new Array(size).fill(null)
 
@@ -804,7 +790,7 @@ Scope {
         copyProcess.running = true
     }
 
-    // 複製游標選中歌曲的指定欄位,field: "title" | "artist" | "album"
+    // 複製游標所在歌曲的欄位,field: "title" | "artist" | "album"
     function copySelectedField(field) {
         const song = songById(selectedSongId)
         if (!song)
@@ -812,7 +798,7 @@ Scope {
 
         let value = song[field]
 
-        // 沒有 Artist tag 時,退而求其次用 AlbumArtist
+        // artist 為空時改用 albumartist
         if (field === "artist" && !value)
             value = song.albumartist
 
@@ -867,7 +853,7 @@ Scope {
 
         case Qt.Key_Return:
         case Qt.Key_Enter:
-            // Enter:播放游標選中的歌曲
+            // Enter:播放游標所在的歌曲
             playSelected()
             break
 
@@ -877,7 +863,7 @@ Scope {
             break
 
         case Qt.Key_C:
-            // c:游標跳回正在播放的歌曲
+            // c:游標移至播放中的歌曲
             if (currentSongId !== -1)
                 selectedSongId = currentSongId
             break
@@ -896,19 +882,19 @@ Scope {
             break
 
         case Qt.Key_D:
-            // d:刪除目前搜尋結果的所有歌曲(需搜尋字串非空,並輸入確認字串)
+            // d:刪除搜尋結果中的所有歌曲 (需 filterText 非空,並輸入確認字串)
             if (!shift)
                 requestDelete()
             break
 
         case Qt.Key_T:
-            // t:複製選中歌曲的歌名
+            // t:複製游標所在歌曲的歌名
             if (!shift)
                 copySelectedField("title")
             break
 
         case Qt.Key_A:
-            // a:複製選中歌曲的演出者 / A:複製選中歌曲的專輯
+            // a:複製演出者 / A:複製專輯
             copySelectedField(shift ? "album" : "artist")
             break
 
@@ -918,7 +904,7 @@ Scope {
             break
 
         case Qt.Key_Escape:
-            // esc:清空搜尋字串,游標回到正在播放的歌曲
+            // esc:清空 filterText,游標移至播放中的歌曲
             filterText = ""
             selectedSongId = currentSongId
             break
@@ -950,7 +936,7 @@ Scope {
             break
 
         default:
-            // 可見字元即時加入搜尋字串
+            // 可見字元 (>= 0x20) 附加至 filterText
             if (event.text && event.text.charCodeAt(0) >= 0x20)
                 filterText += event.text
             break
@@ -958,9 +944,8 @@ Scope {
     }
 
     // ---- CONFIRM MODE ----
-    // 必須依序輸入 confirmWord,中途輸入錯誤就取消刪除;
-    // 全部輸入完成後按 Enter 才會執行刪除。
-    // 單純按下修飾鍵不算輸入(否則打大寫 Y 時會被 Shift 取消)。
+    // 依序輸入 confirmWord,輸入錯誤即取消;輸入完成後按 Enter 執行刪除。
+    // 單獨的修飾鍵不計入輸入 (輸入大寫字母時會先收到 Shift)。
     function handleConfirmKey(event) {
         if (modifierKeys.indexOf(event.key) !== -1)
             return
@@ -980,9 +965,9 @@ Scope {
     }
 
     Window.Content {
-        id: panelVariants          // 其他地方用 panelVariants.instances 的話照舊
+        id: panelVariants
 
-        widgetName: "musicPlayer"  // 就是你原本 keyboardFocus 比對的 "musicPlayer"
+        widgetName: "musicPlayer"  // 與 registerKeyHandler / pushWindow 使用的名稱一致
 
         content: Item {
             Rectangle {
@@ -994,18 +979,17 @@ Scope {
 
                 clip: true
 
-                // 固定列數,不可捲動;只有內容資料會被替換
-                // 最後一列在有搜尋字串 / 搜尋模式時會變成搜尋列,
-                // 沒有時則自動恢復成一般的歌曲列
+                // 固定 windowSize 列,不捲動。
+                // 最後一列在搜尋模式、filterText 非空或 statusLabel 非空時為搜尋列,否則為一般歌曲列。
                 Column {
                     id: playlistColumn
 
                     anchors.fill: parent
                     anchors.margins: 12
 
-                    spacing: 0   // 剛好塞進容器高度,不留間距以避免超出
+                    spacing: 0   // 列間距為 0,避免總高度超出容器
 
-                    // 容器放得下的列數(取奇數,游標才能在正中間),同步給 root.windowSize
+                    // 容器可容納的列數,取奇數 (最小 1),寫入 root.windowSize
                     readonly property int fitRows: {
                         const n = Math.floor(height / root.rowHeight)
                         return Math.max(1, n % 2 === 0 ? n - 1 : n)
@@ -1013,7 +997,7 @@ Scope {
                     onFitRowsChanged: root.windowSize = fitRows
 
                     Repeater {
-                        // 整數 model:windowSize 個 delegate 常駐,換歌單/移動游標時只更新內容,不重建
+                        // 整數 model:delegate 數量固定為 windowSize,內容變更時不重建
                         model: root.windowSize
                         delegate: Rectangle {
                             id: delegateItem
@@ -1021,7 +1005,7 @@ Scope {
                             height: root.rowHeight
                             radius: 20
 
-                            // 這一列對應的歌曲(空位為 null);取代原本的 modelData
+                            // 此列對應的歌曲,空位為 null
                             readonly property var song: root.windowList[index] ?? null
 
                             readonly property bool isSearchBarSlot: index === (root.windowSize - 1) && (root.mode === "search" || root.filterText !== "" || root.statusLabel !== "")
@@ -1030,19 +1014,20 @@ Scope {
 
                             color: isSelected ? Utils.Colors.color15 : "transparent"
 
-                            // ---- 動態寬度計算 ----
+                            // ---- 標題 / 演出者寬度分配 ----
                             readonly property real rowMargin: 12
-                            readonly property real minGap: 10 // 歌名與演出者之間至少保留的間距(約一個空格寬)
+                            readonly property real minGap: 10 // 標題與演出者之間的最小間距
                             readonly property real availableRowWidth: Math.max(delegateItem.width - rowMargin * 2 - minGap, 0)
                             readonly property real titleNaturalWidth: titleText.implicitWidth
                             readonly property real artistNaturalWidth: artistText.implicitWidth
 
+                            // 回傳 { title, artist } 的顯示寬度
                             readonly property var rowWidths: {
                                 var avail = availableRowWidth
                                 var tW = titleNaturalWidth
                                 var aW = artistNaturalWidth
 
-                                // 兩者都塞得下,不截斷
+                                // 兩者皆放得下:不截斷
                                 if (tW + aW <= avail) {
                                     return { title: tW, artist: aW }
                                 }
@@ -1050,19 +1035,19 @@ Scope {
                                 var titleQuota = avail * 0.7
                                 var artistQuota = avail * 0.3
 
-                                // 只有歌曲名過長:演出者維持原長,歌曲名用剩餘空間
+                                // 僅標題過長:演出者維持原寬,標題取剩餘寬度
                                 if (aW <= artistQuota) {
                                     return { title: Math.max(avail - aW, 0), artist: aW }
                                 }
-                                // 只有演出者過長:歌曲名維持原長,演出者用剩餘空間
+                                // 僅演出者過長:標題維持原寬,演出者取剩餘寬度
                                 if (tW <= titleQuota) {
                                     return { title: tW, artist: Math.max(avail - tW, 0) }
                                 }
-                                // 兩者都過長:固定 0.7 : 0.3
+                                // 兩者皆過長:標題 : 演出者 = 7 : 3
                                 return { title: titleQuota, artist: artistQuota }
                             }
 
-                            // 一般歌曲列:標題
+                            // 歌曲列:標題
                             Text {
                                 id: titleText
                                 visible: !delegateItem.isSearchBarSlot
@@ -1078,7 +1063,7 @@ Scope {
                                 elide: Text.ElideRight
                             }
 
-                            // 一般歌曲列:演出者
+                            // 歌曲列:演出者
                             Text {
                                 id: artistText
                                 visible: !delegateItem.isSearchBarSlot
@@ -1094,7 +1079,7 @@ Scope {
                                 elide: Text.ElideRight
                             }
 
-                            // 搜尋列內容(左側)
+                            // 搜尋列:搜尋字串 (左側)
                             Text {
                                 visible: delegateItem.isSearchBarSlot && (root.mode === "search" || root.filterText !== "")
                                 anchors.left: parent.left
@@ -1107,9 +1092,8 @@ Scope {
                                 color: Utils.Colors.color15
                             }
 
-                            // 通用狀態區(右側):UpdateDB 提示 / 刪除確認共用
-                            // 前綴文字固定 color15;目標字串(如 "Yes")尚未輸入的字母是 color1,
-                            // 已正確輸入的字母變成 color15。
+                            // 搜尋列:狀態區 (右側)。
+                            // statusLabel 為 color15;statusTarget 的字元未輸入時為 color1,已輸入時為 color15。
                             Row {
                                 visible: delegateItem.isSearchBarSlot && root.statusLabel !== ""
                                 anchors.right: parent.right
@@ -1189,7 +1173,7 @@ Scope {
                 color: "transparent"
                 visible: true
 
-                // Render the visualizer window via LayerShell
+                // 每個 bar 寬 4 px,高度取自 root.audioData[index]
                 Row {
                     anchors.fill: parent
                     anchors.margins: 20
@@ -1240,7 +1224,7 @@ Scope {
 
                     spacing: 8
 
-                    // 第一行: Title (跑馬燈)
+                    // 第 1 行:標題 (超出寬度時跑馬燈)
                     Item {
                         id: titleMarquee
                         width: parent.width
@@ -1248,11 +1232,11 @@ Scope {
                         clip: true
 
                         property string fullText: root.currentSong ? root.currentSong.title : ""
-                        readonly property string separator: "   ‧   "  // 循環時中間的分隔符
+                        readonly property string separator: "   ‧   "  // 跑馬燈首尾相接處的分隔字串
                         property bool needsScroll: titleMeasure.implicitWidth > width
                         property int charIndex: 0
 
-                        onFullTextChanged: charIndex = 0   // 換歌時重置捲動位置
+                        onFullTextChanged: charIndex = 0   // 文字變更時重置捲動位置
 
                         FontMetrics {
                             id: titleFontMetrics
@@ -1261,7 +1245,7 @@ Scope {
                             font.bold: true
                         }
 
-                        // 隱藏文字,僅用來量測原始寬度以判斷要不要跑馬燈
+                        // 不顯示,僅用於量測單份文字寬度 (needsScroll)
                         Text {
                             id: titleMeasure
                             visible: false
@@ -1281,6 +1265,7 @@ Scope {
                             : (titleMarquee.width - titleMeasure.implicitWidth) / 2
                         }
 
+                        // 每秒前進一個字元寬度,走完 fullText + separator 後歸零
                         Timer {
                             interval: 1000
                             running: titleMarquee.needsScroll
@@ -1293,7 +1278,7 @@ Scope {
                         }
                     }
 
-                    // 第二行: artist / albumartist / album (跑馬燈)
+                    // 第 2 行:artist | albumartist | album (超出寬度時跑馬燈)
                     Item {
                         id: infoMarquee
                         width: parent.width
@@ -1334,6 +1319,7 @@ Scope {
                             : (infoMarquee.width - infoMeasure.implicitWidth) / 2
                         }
 
+                        // 每秒前進一個字元寬度,走完 fullText + separator 後歸零
                         Timer {
                             interval: 1000
                             running: infoMarquee.needsScroll
@@ -1346,7 +1332,7 @@ Scope {
                         }
                     }
 
-                    // 第三行: progress bar
+                    // 第 3 行:進度條
                     Rectangle {
                         width: parent.width
                         height: 6
@@ -1364,7 +1350,7 @@ Scope {
                         }
                     }
 
-                    // 第四行: 目前時間 / 歌曲時長
+                    // 第 4 行:已播放時間 / 歌曲時長
                     Item {
                         width: parent.width
                         height: 24
@@ -1405,7 +1391,7 @@ Scope {
             if (!monitor)
                 return
 
-            // 從 instances 裡找到對應 focusedMonitor 的那個 PanelWindow
+            // 取得 focusedMonitor 對應的 PanelWindow
             const targetPanel = panelVariants.instances.find(
                 p => p.screenName === monitor.name
             )
@@ -1417,10 +1403,12 @@ Scope {
 
             if(Window.Backend.isOpen("musicPlayer", targetPanel.screenName)) {
                 Window.Backend.popWindow("musicPlayer")
+                // SIGUSR2:視窗關閉時送出
                 nixVisualizerProcess.signal(12)
                 return
             }
 
+            // SIGUSR1:視窗開啟時送出
             nixVisualizerProcess.signal(10)
             Window.Backend.pushWindow({
                     "screenName": targetPanel.screenName,

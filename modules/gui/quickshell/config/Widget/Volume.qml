@@ -10,44 +10,54 @@ import Quickshell.Services.Pipewire
 import qs.Window as Window
 import qs.Utils as Utils
 
+// 音量控制面板。
+// 小面板:由 up / down / mute 觸發,顯示 3 秒後關閉。
+// 大面板:由 toggle 觸發,可用鍵盤操作各裝置。IPC 介面見檔案末端的 IpcHandler。
 Scope {
     id: root
 
-    // true = toggle 開啟的大面板；false = up/down 彈出的小面板
+    // 面板模式:true 為大面板 (toggle),false 為小面板 (up / down / mute)
     property bool isAdvanceSetting: false
 
+    // 每次調整的音量幅度 (0-1 比例)
     readonly property real volumeStep: 0.05
 
-    // ───────────── 尺寸常數（全部自己算，不依賴 Layout） ─────────────
-    readonly property int padding: 20      // 內容與 panel 四邊的間距
-    readonly property int gap: 12          // 元素之間
-    readonly property int iconW: 28
-    readonly property int barH: 8
-    readonly property int rowH: 36
-    readonly property int nameMax: 428
+    // ==================================================================
+    // 尺寸常數
+    // ==================================================================
 
-    // 小面板內容：icon + 音量條 + 百分比
-    readonly property int miniBarW: 200
-    readonly property int miniPctW: 40
-    readonly property int miniH: 28
+    // 尺寸皆以數值計算,不依賴 Layout。
+    readonly property int padding: 20      // 內容與 panel 四邊的間距 (px)
+    readonly property int gap: 12          // 元素之間的間距 (px)
+    readonly property int iconW: 28        // 圖示欄寬 (px)
+    readonly property int barH: 8          // 音量條高 (px)
+    readonly property int rowH: 36         // 大面板每列高 (px)
+    readonly property int nameMax: 428     // 名稱欄最大寬 (px)
+
+    // 小面板內容:圖示 + 音量條 + 百分比
+    readonly property int miniBarW: 200    // 音量條寬 (px)
+    readonly property int miniPctW: 40     // 百分比欄寬 (px)
+    readonly property int miniH: 28        // 內容高 (px)
     readonly property int miniContentW: iconW + gap + miniBarW + gap + miniPctW
 
-    // 大面板內容：icon + 音量條 + 名稱 + rowPad
-    readonly property int fullBarW: 220
-    readonly property int nameX: iconW + gap + fullBarW + gap
-    property real fullContentW: nameX 
-    property real fullContentH: rowH
+    // 大面板內容:圖示 + 音量條 + 名稱
+    readonly property int fullBarW: 220    // 音量條寬 (px)
+    readonly property int nameX: iconW + gap + fullBarW + gap  // 名稱欄起點 x (px)
+    property real fullContentW: nameX      // 內容寬,由 recalcSize 更新
+    property real fullContentH: rowH       // 內容高,由 recalcSize 更新
 
-    // panel 最終尺寸（內容 + 四邊 padding）
+    // panel 尺寸 = 目前模式的內容尺寸 + 四邊 padding
     readonly property real panelW: (isAdvanceSetting ? fullContentW : miniContentW) + padding * 2
     readonly property real panelH: (isAdvanceSetting ? fullContentH : miniH) + padding * 2
 
     TextMetrics {
         id: nameMetrics
         font.pixelSize: 14
-        font.bold: true     // 以粗體量測，取上限
+        font.bold: true     // 以粗體量測,取寬度上限
     }
 
+    // 依 entries 重算大面板內容尺寸。
+    // 寬度為 nameX 加最長名稱寬 (上限 nameMax),高度依列數決定,無裝置時為單列高。
     function recalcSize() {
         const n = entries.length
         let maxName = 0
@@ -59,7 +69,11 @@ Scope {
         fullContentH = n > 0 ? n * rowH + (n - 1) : rowH
     }
 
-    // ───────────── 圖示 ─────────────
+    // ==================================================================
+    // 圖示
+    // ==================================================================
+    // 依節點類型與狀態回傳圖示字元。node 為 null 時回傳預設圖示。
+    // 輸出裝置依音量分段 (靜音或 0 / < 0.34 / < 0.67 / 其餘),輸入裝置依靜音狀態。
     function iconFor(node, isSink) {
         const a = node ? node.audio : null
         if (!a) return isSink ? "" : ""
@@ -76,7 +90,11 @@ Scope {
         return n.description || n.nickname || n.name
     }
 
-    // ───────────── 裝置清單：預設輸出 → 預設輸入 → 其他輸出 → 其他輸入 ─────────────
+    // ==================================================================
+    // 裝置清單
+    // ==================================================================
+
+    // 排序:預設輸出 -> 預設輸入 -> 其他輸出 -> 其他輸入。排除串流節點與無 audio 的節點。
     function buildEntries() {
         const nodes = Pipewire.nodes.values.filter(n => n.audio && !n.isStream)
         const defSink = Pipewire.defaultAudioSink
@@ -100,7 +118,8 @@ Scope {
         Window.Backend.registerKeyHandler("volume", root.handleKey)
     }
 
-    // 以 node id 記住選取，這樣設為預設後清單重排選取仍跟著該裝置
+    // 以 node id 記錄游標所在的裝置,使清單重排 (如設為預設) 後仍指向同一裝置。
+    // -1 或不在 entries 內時 selectedIndex 為 0。
     property int selectedId: -1
     readonly property int selectedIndex: {
         const i = entries.findIndex(n => n.id === selectedId)
@@ -108,12 +127,15 @@ Scope {
     }
     readonly property var selectedNode: entries.length > 0 ? entries[selectedIndex] : null
 
-    // 需 bind node 才能讀寫 audio.volume / muted
+    // 讀寫 audio.volume / muted 前須先 bind 節點
     PwObjectTracker {
         objects: Pipewire.nodes.values
     }
 
-    // ───────────── 音量操作 ─────────────
+    // ==================================================================
+    // 音量操作
+    // ==================================================================
+    // 調整音量 delta (比例),結果限制於 [0, 1];delta > 0 時同時解除靜音
     function adjustVolume(node, delta) {
         if (!node || !node.audio) return
         node.audio.volume = Math.max(0, Math.min(1, node.audio.volume + delta))
@@ -125,57 +147,69 @@ Scope {
         node.audio.muted = !node.audio.muted
     }
 
+    // 游標移動 d 格,於首尾停止,不循環
     function moveSelection(d) {
         if (entries.length === 0) return
         const i = Math.max(0, Math.min(entries.length - 1, selectedIndex + d))
         selectedId = entries[i].id
     }
 
+    // 將 node 設為所屬類型 (輸出 / 輸入) 的預設裝置
     function setAsDefault(node) {
         if (!node) return
         if (node.isSink) Pipewire.preferredDefaultAudioSink = node
         else Pipewire.preferredDefaultAudioSource = node
     }
 
-    // ───────────── 按鍵 ─────────────
+    // ==================================================================
+    // 按鍵
+    // ==================================================================
     function handleKey(event) {
         handleControlKey(event)
+        // 所有按鍵一律標記為已處理
         event.accepted = true
     }
 
     function handleControlKey(event) {
         switch (event.key) {
             case Qt.Key_Escape:
+            // Esc:關閉面板
             root.isAdvanceSetting = false
             Window.Backend.popWindow("volume")
             break
 
             case Qt.Key_H:
             case Qt.Key_Left:
+            // h / ←:音量 -volumeStep
             adjustVolume(selectedNode, -volumeStep)
             break
 
             case Qt.Key_L:
             case Qt.Key_Right:
+            // l / →:音量 +volumeStep
             adjustVolume(selectedNode, volumeStep)
             break
 
             case Qt.Key_J:
             case Qt.Key_Down:
+            // j / ↓:游標下移
             moveSelection(1)
             break
 
             case Qt.Key_K:
             case Qt.Key_Up:
+            // k / ↑:游標上移
             moveSelection(-1)
             break
 
             case Qt.Key_Return:
             case Qt.Key_Enter:
+            // Enter:設為預設裝置
             setAsDefault(selectedNode)
             break
 
             case Qt.Key_M:
+            // m:切換靜音
             toggleMute(selectedNode)
             break
 
@@ -184,7 +218,10 @@ Scope {
         }
     }
 
-    // ───────────── 視窗開關 ─────────────
+    // ==================================================================
+    // 視窗開關
+    // ==================================================================
+    // 回傳 focusedMonitor 對應的 PanelWindow,找不到時回傳 null
     function findPanel() {
         if (!Hyprland.focusedMonitor) return null
         const p = panelVariants.instances.find(
@@ -194,15 +231,15 @@ Scope {
         return p ?? null
     }
 
-    // 尺寸直接用 root 算好的 panelW / panelH，
-    // 不讀 panel.width（window 尚未顯示時 Item 還沒完成排版，第一次會是舊值）
+    // 推入視窗,尺寸使用 root.panelW / panelH。
+    // 不讀 panel.width:視窗尚未顯示時 Item 未完成排版,首次會讀到舊值。
     function pushRegion(targetPanel) {
         Window.Backend.pushWindow({
             "screenName": targetPanel.screenName,
             "name": "volume",
             "keyboard": root.isAdvanceSetting,
-            // 小面板 = "panel"、大面板 = "fullpanel"
-            // 可見 region 名稱不同，Backend 會自己走 隱藏 → 調整大小 → 顯示
+            // 小面板 region 名稱為 "panel",大面板為 "fullpanel"。
+            // region 名稱不同時,Backend 依序執行 隱藏 -> 調整大小 -> 顯示。
             "regions": root.isAdvanceSetting
                 ? { "fullpanel": [1, root.panelW, root.panelH, 0] }
                 : { "panel": [1, root.panelW, root.panelH, 0] },
@@ -210,6 +247,7 @@ Scope {
         })
     }
 
+    // 小面板顯示 3 秒後關閉,大面板模式下不關閉
     Timer {
         id: hideTimer
         interval: 3000
@@ -220,9 +258,9 @@ Scope {
         }
     }
 
-    // 小面板：顯示並重新計時 3 秒。大面板開著時不切換模式
+    // 顯示小面板並重新計時 hideTimer,大面板模式下不動作
     function showMiniPanel() {
-        if (root.isAdvanceSetting) return   // toggle 優先
+        if (root.isAdvanceSetting) return   // 大面板模式優先於小面板
 
         const p = findPanel()
         if (!p) return
@@ -233,19 +271,22 @@ Scope {
         hideTimer.restart()
     }
 
-    // up/down 呼叫
+    // 調整預設輸出的音量並顯示小面板 (IPC up / down)
     function nudgeDefaultSink(delta) {
         adjustVolume(Pipewire.defaultAudioSink, delta)
         showMiniPanel()
     }
 
-    // mute 呼叫
+    // 切換預設輸出的靜音並顯示小面板 (IPC mute)
     function muteDefaultSink() {
         toggleMute(Pipewire.defaultAudioSink)
         showMiniPanel()
     }
 
-    // ───────────── 共用音量條 ─────────────
+    // ==================================================================
+    // 共用音量條
+    // ==================================================================
+    // 音量條:外層為底色,內層寬度依 node 音量 (0-1) 而定,靜音時內層透明度為 0.4
     component VolumeBar: Rectangle {
         property var node: null
         readonly property real value: node && node.audio ? node.audio.volume : 0
@@ -269,9 +310,11 @@ Scope {
         }
     }
 
-    // ───────────── 視窗 ─────────────
+    // ==================================================================
+    // 視窗
+    // ==================================================================
     Window.Content {
-        id: panelVariants          // IpcHandler 還是用這個 id 取 instances
+        id: panelVariants          // findPanel 以此 id 取得 instances
 
         widgetName: "volume"
 
@@ -291,7 +334,7 @@ Scope {
                     }
                 }
 
-                // ── 小面板 ──
+                // ---- 小面板 ----
                 Item {
                     id: miniView
                     x: root.padding
@@ -349,7 +392,7 @@ Scope {
                     }
                 }
 
-                // ── 大面板 ──
+                // ---- 大面板 ----
                 Item {
                     id: fullView
                     x: root.padding
@@ -395,7 +438,6 @@ Scope {
                                 height: root.barH
                                 node: row.modelData
                                 color: selected ? Utils.Colors.color0 : Utils.Colors.color15
-                                innerColor: selected ? Utils.Colors.color1 : Utils.Colors.color1
                             }
 
                             Text {
@@ -417,7 +459,10 @@ Scope {
         }
     }
 
-    // ───────────── IPC ─────────────
+    // ==================================================================
+    // IPC
+    // ==================================================================
+    // 介面:toggle 開關大面板,up / down 調整預設輸出音量,mute 切換預設輸出靜音
     IpcHandler {
         target: `volume`
 
@@ -427,17 +472,17 @@ Scope {
 
             hideTimer.stop()
 
-            // 大面板已開 → 關閉
+            // 大面板已開啟時:關閉
             if (Window.Backend.isOpen("volume", targetPanel.screenName) && root.isAdvanceSetting) {
                 root.isAdvanceSetting = false
                 Window.Backend.popWindow("volume")
                 return
             }
 
-            // 否則開大面板（小面板顯示中也直接升級，toggle 優先）
+            // 其他情況:開啟大面板 (小面板顯示中也直接切換),游標移至預設輸出
             root.selectedId = Pipewire.defaultAudioSink ? Pipewire.defaultAudioSink.id : -1
             root.recalcSize()
-            root.isAdvanceSetting = true      // 先切模式，panelW/panelH 才是大面板的值
+            root.isAdvanceSetting = true      // 須先切換模式,panelW / panelH 才會取大面板的值
             root.pushRegion(targetPanel)
         }
 
