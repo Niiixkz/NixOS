@@ -30,7 +30,7 @@ hl.monitor({
 -------------------
 
 hl.on("hyprland.start", function () 
-  hl.exec_cmd("__NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia __VK_LAYER_NV_optimus=NVIDIA_only qs")
+  hl.exec_cmd("qs")
   hl.exec_cmd("fcitx5 -r -d")
 end)
 
@@ -202,9 +202,9 @@ hl.bind(mainMod .. " + Q", hl.dsp.exec_cmd("kitty"))
 local closeWindowBind = hl.bind(mainMod .. " + C", hl.dsp.window.close())
 hl.bind(mainMod .. " + F12", hl.dsp.exec_cmd("command -v hyprshutdown >/dev/null 2>&1 && hyprshutdown || hyprctl dispatch 'hl.dsp.exit()'"))
 
-hl.bind(mainMod .. " + H",  hl.dsp.focus({ direction = "left" }))
-hl.bind(mainMod .. " + J",  hl.dsp.focus({ direction = "down" }))
-hl.bind(mainMod .. " + K",    hl.dsp.focus({ direction = "up" }))
+hl.bind(mainMod .. " + H", hl.dsp.focus({ direction = "left" }))
+hl.bind(mainMod .. " + J", hl.dsp.focus({ direction = "down" }))
+hl.bind(mainMod .. " + K", hl.dsp.focus({ direction = "up" }))
 hl.bind(mainMod .. " + L", hl.dsp.focus({ direction = "right" }))
 
 hl.bind(mainMod .. " + R", hl.dsp.exec_cmd("qs ipc call launcher toggle"))
@@ -219,6 +219,27 @@ for i = 1, 10 do
     hl.bind(mainMod .. " + F" .. i,             hl.dsp.focus({ workspace = k}))
     hl.bind(mainMod .. " + SHIFT + F" .. i,     hl.dsp.window.move({ workspace = k }))
 end
+
+local function relative_workspace(offset)
+    local ws = hl.get_active_workspace()
+    return ws and (ws.id - 1 + offset) % 20 + 1
+end
+
+hl.bind(mainMod .. " + SHIFT + H", function()
+    hl.dispatch(hl.dsp.window.move({ workspace = relative_workspace(-10) }))
+end)
+
+hl.bind(mainMod .. " + SHIFT + L", function()
+    hl.dispatch(hl.dsp.window.move({ workspace = relative_workspace(10) }))
+end)
+
+hl.bind(mainMod .. " + CTRL + H", function()
+    hl.dispatch(hl.dsp.focus({ workspace = relative_workspace(-1) }))
+end)
+
+hl.bind(mainMod .. " + CTRL + L", function()
+    hl.dispatch(hl.dsp.focus({ workspace = relative_workspace(1) }))
+end)
 
 -- Move/resize windows with mainMod + LMB/RMB and dragging
 hl.bind(mainMod .. " + mouse:272", hl.dsp.window.drag(),   { mouse = true })
