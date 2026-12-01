@@ -691,7 +691,6 @@ Scope {
             "--sink", "nix-visualizer_sink.monitor",
             "--num-bars", String(barCount),
             "--bar-max", "281",
-            "--fft-size", "8192",
             "--fps", "120"
         ]
         running: true
