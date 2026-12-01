@@ -21,7 +21,7 @@ Scope {
     readonly property string mpdSocketPath: "/run/mpd/socket"
     readonly property string musicRoot: "/home/niiixkz/Music"
     readonly property string confirmWord: "Yes"     // 刪除確認字串,區分大小寫
-    readonly property int defaultVolume: 44         // 播放與恢復播放時設定的音量 (0-100)
+    readonly property int defaultVolume: 55         // 播放與恢復播放時設定的音量 (0-100)
 
     // 播放清單每列高度 (px),列數 = 容器高度 / rowHeight
     readonly property int rowHeight: 22
